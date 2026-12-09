@@ -203,6 +203,12 @@ def get_jobs(categories: list[str] | None = None,
     Returns: { "jobs": [...], "page", "limit", "total", "has_next" }
     """
     offset = (page - 1) * limit
+    # Descriptions belong to the detail endpoint. Project the public listing
+    # fields before SQLite materializes or deduplicates rows.
+    listing_columns = ", ".join(f"j.{column}" for column in (
+        "id", "title", "company", "location", "url", "source", "salary",
+        "job_type", "tags", "is_remote", "original_source", "emoji", "created_at",
+    ))
 
     with get_db() as conn:
         if categories:
@@ -219,7 +225,7 @@ def get_jobs(categories: list[str] | None = None,
 
             # Get paginated jobs
             rows = conn.execute(f"""
-                SELECT DISTINCT j.*
+                SELECT DISTINCT {listing_columns}
                 FROM jobs j
                 JOIN job_categories jc ON j.id = jc.job_id
                 WHERE jc.category IN ({placeholders})
@@ -230,9 +236,9 @@ def get_jobs(categories: list[str] | None = None,
             count_row = conn.execute("SELECT COUNT(*) as cnt FROM jobs").fetchone()
             total = count_row["cnt"]
 
-            rows = conn.execute("""
-                SELECT * FROM jobs
-                ORDER BY created_at DESC
+            rows = conn.execute(f"""
+                SELECT {listing_columns} FROM jobs j
+                ORDER BY j.created_at DESC
                 LIMIT ? OFFSET ?
             """, [limit, offset]).fetchall()
 

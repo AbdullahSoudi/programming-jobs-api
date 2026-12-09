@@ -4,8 +4,8 @@ FastAPI server + background scheduler (fetches jobs every 20 minutes).
 """
 
 import logging
-import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,10 +24,6 @@ logging.basicConfig(
 )
 log = logging.getLogger("app")
 
-# ─── Scheduler ──────────────────────────────────────────────
-scheduler = BackgroundScheduler()
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup: init DB, start scheduler, run first fetch. Shutdown: stop scheduler."""
@@ -36,7 +32,10 @@ async def lifespan(app: FastAPI):
     init_db()
     log.info("✅ Database initialized.")
 
-    # Schedule the fetcher pipeline every 20 minutes
+    # The initial fetch uses the same job as interval executions so the
+    # scheduler's overlap limit also covers startup. A fresh scheduler belongs
+    # to each lifespan; a shut-down executor cannot be reused on restart.
+    scheduler = BackgroundScheduler()
     scheduler.add_job(
         run_fetch_pipeline,
         "interval",
@@ -44,19 +43,16 @@ async def lifespan(app: FastAPI):
         id="fetch_pipeline",
         max_instances=1,           # prevent overlapping runs
         coalesce=True,             # if missed, run once
+        next_run_time=datetime.now(timezone.utc),
     )
     scheduler.start()
     log.info(f"⏰ Scheduler started — fetching every {FETCH_INTERVAL_MINUTES} minutes.")
 
-    # Run the first fetch in a background thread (don't block server startup)
-    threading.Thread(target=run_fetch_pipeline, daemon=True).start()
-    log.info("🚀 Initial fetch started in background.")
-
-    yield
-
-    # Shutdown
-    scheduler.shutdown(wait=False)
-    log.info("Scheduler stopped.")
+    try:
+        yield
+    finally:
+        scheduler.shutdown(wait=False)
+        log.info("Scheduler stopped.")
 
 
 # ─── FastAPI App ────────────────────────────────────────────

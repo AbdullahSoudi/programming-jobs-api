@@ -78,6 +78,55 @@ def init_db():
 
 # ─── Insert ─────────────────────────────────────────────────
 
+def _insert_job(conn: sqlite3.Connection, job_dict: dict, categories: list[str]) -> int:
+    """Insert with the caller's connection; leave commits and error policy to it."""
+    # Safely serialize tags — bulletproof: force every element to str
+    try:
+        tags_raw = job_dict.get("tags", [])
+        if isinstance(tags_raw, str):
+            tags_json = tags_raw
+        else:
+            tags_list = tags_raw if isinstance(tags_raw, list) else []
+            tags_json = json.dumps(
+                [str(t) for t in tags_list],
+                ensure_ascii=False,
+            )
+    except Exception:
+        tags_json = "[]"
+
+    cursor = conn.execute("""
+        INSERT INTO jobs (unique_id, url_id, title, company, location, url,
+                          source, salary, job_type, tags, is_remote,
+                          original_source, description, emoji)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        job_dict["unique_id"],
+        job_dict.get("url_id", ""),
+        job_dict["title"],
+        job_dict.get("company", ""),
+        job_dict.get("location", ""),
+        job_dict["url"],
+        job_dict.get("source", ""),
+        job_dict.get("salary", "") or "",
+        job_dict.get("job_type", "") or "",
+        tags_json,
+        1 if job_dict.get("is_remote") else 0,
+        job_dict.get("original_source", "") or "",
+        job_dict.get("description", "") or "",
+        job_dict.get("emoji", "💻"),
+    ))
+    job_id = cursor.lastrowid
+
+    # Insert categories
+    for cat in categories:
+        conn.execute(
+            "INSERT OR IGNORE INTO job_categories (job_id, category) VALUES (?, ?)",
+            (job_id, cat)
+        )
+
+    return job_id
+
+
 def insert_job(job_dict: dict, categories: list[str]) -> int | None:
     """
     Insert a job into the database. Returns the job id, or None if duplicate.
@@ -86,52 +135,7 @@ def insert_job(job_dict: dict, categories: list[str]) -> int | None:
     """
     with get_db() as conn:
         try:
-            # Safely serialize tags — bulletproof: force every element to str
-            try:
-                tags_raw = job_dict.get("tags", [])
-                if isinstance(tags_raw, str):
-                    tags_json = tags_raw
-                else:
-                    tags_list = tags_raw if isinstance(tags_raw, list) else []
-                    tags_json = json.dumps(
-                        [str(t) for t in tags_list],
-                        ensure_ascii=False,
-                    )
-            except Exception:
-                tags_json = "[]"
-
-            cursor = conn.execute("""
-                INSERT INTO jobs (unique_id, url_id, title, company, location, url,
-                                  source, salary, job_type, tags, is_remote,
-                                  original_source, description, emoji)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                job_dict["unique_id"],
-                job_dict.get("url_id", ""),
-                job_dict["title"],
-                job_dict.get("company", ""),
-                job_dict.get("location", ""),
-                job_dict["url"],
-                job_dict.get("source", ""),
-                job_dict.get("salary", "") or "",
-                job_dict.get("job_type", "") or "",
-                tags_json,
-                1 if job_dict.get("is_remote") else 0,
-                job_dict.get("original_source", "") or "",
-                job_dict.get("description", "") or "",
-                job_dict.get("emoji", "💻"),
-            ))
-            job_id = cursor.lastrowid
-
-            # Insert categories
-            for cat in categories:
-                conn.execute(
-                    "INSERT OR IGNORE INTO job_categories (job_id, category) VALUES (?, ?)",
-                    (job_id, cat)
-                )
-
-            return job_id
-
+            return _insert_job(conn, job_dict, categories)
         except sqlite3.IntegrityError:
             # Duplicate unique_id — skip
             return None
@@ -143,50 +147,8 @@ def bulk_insert_jobs(jobs_with_categories: list[tuple[dict, list[str]]]) -> int:
     with get_db() as conn:
         for job_dict, categories in jobs_with_categories:
             try:
-                # Safely serialize tags — bulletproof: force every element to str
-                try:
-                    tags_raw = job_dict.get("tags", [])
-                    if isinstance(tags_raw, str):
-                        tags_json = tags_raw
-                    else:
-                        tags_list = tags_raw if isinstance(tags_raw, list) else []
-                        tags_json = json.dumps(
-                            [str(t) for t in tags_list],
-                            ensure_ascii=False,
-                        )
-                except Exception:
-                    tags_json = "[]"
-
-                cursor = conn.execute("""
-                    INSERT INTO jobs (unique_id, url_id, title, company, location, url,
-                                      source, salary, job_type, tags, is_remote,
-                                      original_source, description, emoji)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    job_dict["unique_id"],
-                    job_dict.get("url_id", ""),
-                    job_dict["title"],
-                    job_dict.get("company", ""),
-                    job_dict.get("location", ""),
-                    job_dict["url"],
-                    job_dict.get("source", ""),
-                    job_dict.get("salary", "") or "",
-                    job_dict.get("job_type", "") or "",
-                    tags_json,
-                    1 if job_dict.get("is_remote") else 0,
-                    job_dict.get("original_source", "") or "",
-                    job_dict.get("description", "") or "",
-                    job_dict.get("emoji", "💻"),
-                ))
-                job_id = cursor.lastrowid
-
-                for cat in categories:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO job_categories (job_id, category) VALUES (?, ?)",
-                        (job_id, cat)
-                    )
+                _insert_job(conn, job_dict, categories)
                 inserted += 1
-
             except Exception:
                 continue
 

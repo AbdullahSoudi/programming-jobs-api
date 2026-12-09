@@ -23,6 +23,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-ci.txt
       - name: Install locked test dependencies
-        run: python -m pip install --require-hashes --only-binary=:all: -r requirements-ci.txt
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-ci.txt
       - name: Run isolated API regression suite
         run: python -B ops/run_tests.py

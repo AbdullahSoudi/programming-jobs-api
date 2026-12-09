@@ -62,16 +62,7 @@ def list_jobs(
                 detail=f"Invalid categories: {invalid}. Valid: {sorted(valid_keys)}"
             )
 
-    result = get_jobs(categories=cat_list, page=page, limit=limit)
-
-    # Slim down job objects for listing (no description — that's for detail page)
-    for job in result["jobs"]:
-        job.pop("description", None)
-        job.pop("unique_id", None)
-        job.pop("url_id", None)
-        job.pop("updated_at", None)
-
-    return result
+    return get_jobs(categories=cat_list, page=page, limit=limit)
 
 
 # ─── GET /api/jobs/{job_id} ─────────────────────────────────

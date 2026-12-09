@@ -142,15 +142,24 @@ def insert_job(job_dict: dict, categories: list[str]) -> int | None:
 
 
 def bulk_insert_jobs(jobs_with_categories: list[tuple[dict, list[str]]]) -> int:
-    """Insert multiple jobs. Returns count of newly inserted jobs."""
+    """Insert complete jobs and categories, skipping failed items within the batch."""
     inserted = 0
     with get_db() as conn:
+        if not jobs_with_categories:
+            return 0
+        # Keep one outer transaction: releasing an outermost SAVEPOINT would
+        # otherwise commit each item before the batch has completed.
+        conn.execute("BEGIN")
         for job_dict, categories in jobs_with_categories:
+            conn.execute("SAVEPOINT bulk_insert_item")
             try:
                 _insert_job(conn, job_dict, categories)
-                inserted += 1
             except Exception:
-                continue
+                conn.execute("ROLLBACK TO SAVEPOINT bulk_insert_item")
+                conn.execute("RELEASE SAVEPOINT bulk_insert_item")
+            else:
+                conn.execute("RELEASE SAVEPOINT bulk_insert_item")
+                inserted += 1
 
     return inserted
 

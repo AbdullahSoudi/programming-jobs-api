@@ -100,13 +100,13 @@ class JobInsertionTests(unittest.TestCase):
 
     def test_duplicate_jobs_do_not_update_fields_or_add_categories(self):
         job = self.job("same", url_id="shared")
-        identity = database.insert_job(job, ["backend", "backend"])
+        identity = database.insert_job(job, ["backend", None, "backend"])
         before = self.stored("same")
         duplicate = {**job, "title": "Changed title", "tags": ["changed"]}
         self.assertIsNone(database.insert_job(duplicate, ["frontend"]))
         self.assertEqual(database.bulk_insert_jobs([
             (duplicate, ["ios"]),
-            (self.job("new", url_id="shared"), ["qa", "qa"]),
+            (self.job("new", url_id="shared"), ["qa", None, "qa"]),
             (self.job("new", title="Duplicate in same batch"), ["android"]),
         ]), 1)
         self.assertEqual(self.stored("same"), before)
@@ -159,15 +159,65 @@ class JobInsertionTests(unittest.TestCase):
         ]), 2)
         self.assertEqual(self.rows("SELECT unique_id FROM jobs ORDER BY id"), [{"unique_id": "first"}, {"unique_id": "last"}])
 
-    def test_bulk_preserves_existing_best_effort_category_error_behavior(self):
-        # Bulk's existing policy catches errors without rolling back earlier SQL
-        # for that item. Consolidating the helper must not silently change it.
+    def test_bulk_rolls_back_failed_item_and_its_categories_but_keeps_siblings(self):
         self.assertEqual(database.bulk_insert_jobs([
+            (self.job("before"), ["frontend"]),
             (self.job("partial"), ["backend", ["not-bindable"]]),
-            (self.job("complete"), ["qa"]),
+            (self.job("after"), ["qa"]),
+        ]), 2)
+        self.assertEqual(self.rows("SELECT unique_id FROM jobs ORDER BY id"), [{"unique_id": "before"}, {"unique_id": "after"}])
+        self.assertEqual(self.rows("SELECT category FROM job_categories ORDER BY job_id"), [{"category": "frontend"}, {"category": "qa"}])
+
+    def test_bulk_can_retry_failed_identity_later_in_the_same_batch(self):
+        self.assertEqual(database.bulk_insert_jobs([
+            (self.job("retry", title="Incomplete"), ["backend", ["not-bindable"]]),
+            (self.job("retry", title="Complete"), ["qa"]),
         ]), 1)
-        self.assertEqual(self.rows("SELECT unique_id FROM jobs ORDER BY id"), [{"unique_id": "partial"}, {"unique_id": "complete"}])
-        self.assertEqual(self.rows("SELECT category FROM job_categories ORDER BY job_id"), [{"category": "backend"}, {"category": "qa"}])
+        self.assertEqual(self.stored("retry")["title"], "Complete")
+        self.assertEqual(self.rows("SELECT category FROM job_categories"), [{"category": "qa"}])
+
+    def test_bulk_category_constraint_failure_rolls_back_only_that_item(self):
+        with database.get_db() as conn:
+            conn.execute("""
+                CREATE TRIGGER reject_category BEFORE INSERT ON job_categories
+                WHEN NEW.category = 'rejected'
+                BEGIN SELECT RAISE(ABORT, 'category rejected'); END
+            """)
+        self.assertEqual(database.bulk_insert_jobs([
+            (self.job("before"), ["frontend"]),
+            (self.job("partial"), ["backend", "rejected"]),
+            (self.job("after"), ["qa"]),
+        ]), 2)
+        self.assertEqual(self.rows("SELECT unique_id FROM jobs ORDER BY id"), [{"unique_id": "before"}, {"unique_id": "after"}])
+        self.assertEqual(self.rows("SELECT category FROM job_categories ORDER BY job_id"), [{"category": "frontend"}, {"category": "qa"}])
+
+    def test_bulk_does_not_commit_released_items_before_batch_completion(self):
+        class InterruptedBatch(list):
+            def __iter__(self):
+                yield self[0]
+                raise RuntimeError("batch interrupted")
+
+        batch = InterruptedBatch([(self.job("first"), ["backend"])])
+        with self.assertRaisesRegex(RuntimeError, "batch interrupted"):
+            database.bulk_insert_jobs(batch)
+        self.assertEqual(self.rows("SELECT id FROM jobs"), [])
+        self.assertEqual(self.rows("SELECT job_id FROM job_categories"), [])
+
+    def test_bulk_propagates_transaction_abort_instead_of_reporting_rolled_back_jobs(self):
+        with database.get_db() as conn:
+            conn.execute("""
+                CREATE TRIGGER abort_batch BEFORE INSERT ON job_categories
+                WHEN NEW.category = 'abort-batch'
+                BEGIN SELECT RAISE(ROLLBACK, 'batch aborted'); END
+            """)
+        with self.assertRaises(sqlite3.DatabaseError):
+            database.bulk_insert_jobs([
+                (self.job("before"), ["backend"]),
+                (self.job("aborted"), ["abort-batch"]),
+                (self.job("after"), ["qa"]),
+            ])
+        self.assertEqual(self.rows("SELECT id FROM jobs"), [])
+        self.assertEqual(self.rows("SELECT job_id FROM job_categories"), [])
 
     def test_empty_batch_returns_zero_without_writes(self):
         self.assertEqual(database.bulk_insert_jobs([]), 0)

@@ -28,6 +28,30 @@ The server starts and immediately begins fetching jobs in the background.
 Jobs are fetched every **20 minutes** and stored in SQLite.  
 Jobs older than **5 days** are automatically deleted.
 
+## Offline regression tests
+
+CI uses Python 3.11, matching the Docker image, and discovers every
+`tests/test_*.py` file on pull requests and pushes to `main`. Run the same checks
+locally in a separate Linux Python 3.11 or 3.12 environment:
+
+```bash
+python3.11 -m venv .venv-ci
+.venv-ci/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-ci.txt
+.venv-ci/bin/python -B ops/run_tests.py
+```
+
+The runner clears inherited credentials, sets a temporary `DATABASE_PATH`, and
+blocks network connections, DNS, listening sockets, subprocesses, and SQLite
+connections outside its temporary directory. Tests use fixture data and mocked
+collectors; they do not require provider keys or a running server. An empty test
+suite fails the check.
+
+`requirements-ci.txt` pins the tested application imports and HTTP/schema test
+tools, including transitive dependencies and hashes for Linux CPython 3.11/3.12
+wheels. Runtime dependencies in `requirements.txt` are unchanged. When updating
+the test lock, download the intended wheels for both versions, refresh their
+SHA-256 hashes, and verify a clean install plus the guarded suite before committing.
+
 ## API Endpoints
 
 ### `GET /api/categories`
